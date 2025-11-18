@@ -1,0 +1,81 @@
+name: Deploy Airdrop Frontend
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_sha:
+        type: string
+        description: "First 7 characters of the github commit sha to deploy."
+        required: true
+      environment:
+        description: "Environment to deploy to"
+        type: choice
+        required: true
+        options:
+          - Staging
+          - Production
+
+env:
+  REGISTRY: ghcr.io
+  AIRDROP_FE_IMAGE: ${{github.repository}}
+
+jobs:
+  deploy-airdrop-frontend:
+    name: Tag Airdrop Frontend Image
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ENV_TAG: ${{ inputs.environment }}
+    steps:
+      - name: Login to the container registry
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: string
+        name: Convert repository to lower case
+        uses: ASzc/change-string-case-action@v6
+        with:
+          string: ${{env.AIRDROP_FE_IMAGE}}
+
+      - name: Tag Airdrop Frontend Image
+        run: |
+          docker pull  ${{env.REGISTRY}}/${{steps.string.outputs.lowercase}}:${{inputs.environment}}-${{inputs.image_sha}}
+          docker tag  ${{env.REGISTRY}}/${{steps.string.outputs.lowercase}}:${{inputs.environment}}-${{inputs.image_sha}} ${{env.REGISTRY}}/${{steps.string.outputs.lowercase}}:${{env.ENV_TAG}}
+          docker push  ${{env.REGISTRY}}/${{steps.string.outputs.lowercase}}:${{env.ENV_TAG}}
+
+  restart-services:
+    name: Restart services
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    env:
+      ENV_TAG: ${{ inputs.environment }}
+    needs: [deploy-airdrop-frontend]
+    steps:
+      - id: string
+        name: Convert repository to lower case
+        uses: ASzc/change-string-case-action@v6
+        with:
+          string: ${{env.AIRDROP_FE_IMAGE}}
+
+      - name: Pull and Restart Services
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USERNAME }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT }}
+          envs: REGISTRY, AIRDROP_FE_IMAGE, ENV_TAG
+          script: |
+            cd ~/app
+            echo ${{github.token}} | docker login ${{env.REGISTRY}} --username ${{github.actor}} --password-stdin 
+            docker pull ${{env.REGISTRY}}/${{steps.string.outputs.lowercase}}:${{env.ENV_TAG}}
+            make restart
+            # make redeploy_airdrop_frontend
